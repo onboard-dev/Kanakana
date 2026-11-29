@@ -530,8 +530,7 @@ class ZinnaImeService : InputMethodService() {
             layout = loaded?.let(::adaptLayoutForStyle)
             guideOverflowTop = stripHeight.toFloat()
             guideStyle = settings.flickGuideStyle
-            practiceCorner = settings.flickPracticeCorner
-            practiceShape = settings.flickPracticeShape
+            practiceMode = settings.flickPracticeMode
             guideTextColor = settings.flickGuideTextColor
             listener = FlickKeyboardView.OnKeyOutputListener(::onKeyOutput)
         }

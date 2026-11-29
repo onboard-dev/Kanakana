@@ -9,21 +9,27 @@ internal object GuideGeometry {
         val height get() = bottom - top
     }
 
-    /** How much smaller the practice hint is than the guide cells. */
-    const val HINT_SCALE = 0.7f
+    /** Practice mode letters are this fraction of the key's own letter size ("a little smaller"). */
+    const val PRACTICE_SCALE = 0.6f
+
+    /** How far from the key edge the centre of a practice letter sits, as a fraction of the key's size. */
+    const val PRACTICE_INSET = 0.2f
 
     /**
-     * Where the practice hint goes: [HINT_SCALE] of the key's size, centred in the cell diagonally
-     * below the tapped key ([leftSide] picks lower left or lower right). [gap] is the gap between keys.
+     * Where the practice letter for [direction] is centred on a key: up and down on the vertical
+     * axis, left and right on the horizontal one, each [PRACTICE_INSET] in from the matching edge.
+     * [FlickDirection.CENTER] is the key's centre.
      */
-    fun hintBox(key: Box, gap: Float, leftSide: Boolean, scale: Float = HINT_SCALE): Box {
-        val side = offset(if (leftSide) FlickDirection.LEFT else FlickDirection.RIGHT, key.width, key.height, gap)
-        val down = offset(FlickDirection.DOWN, key.width, key.height, gap)
-        val w = key.width * scale
-        val h = key.height * scale
-        val centerX = (key.left + key.right) / 2f + side.x
-        val centerY = (key.top + key.bottom) / 2f + down.y
-        return Box(centerX - w / 2f, centerY - h / 2f, centerX + w / 2f, centerY + h / 2f)
+    fun practiceCenter(key: Box, direction: FlickDirection): Offset {
+        val cx = (key.left + key.right) / 2f
+        val cy = (key.top + key.bottom) / 2f
+        return when (direction) {
+            FlickDirection.UP -> Offset(cx, key.top + key.height * PRACTICE_INSET)
+            FlickDirection.DOWN -> Offset(cx, key.bottom - key.height * PRACTICE_INSET)
+            FlickDirection.LEFT -> Offset(key.left + key.width * PRACTICE_INSET, cy)
+            FlickDirection.RIGHT -> Offset(key.right - key.width * PRACTICE_INSET, cy)
+            FlickDirection.CENTER -> Offset(cx, cy)
+        }
     }
 
     fun offset(direction: FlickDirection, keyWidth: Float, keyHeight: Float, gap: Float): Offset {

@@ -52,7 +52,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import me.zssu.ime.keyboard.FlickGuideStyle
-import me.zssu.ime.keyboard.FlickResolver
 import me.zssu.ime.keyboard.KeyboardStyle
 import me.zssu.ime.theme.ZinnaTheme
 
@@ -97,8 +96,7 @@ private fun InputSettingsScreen(keyTick: Int) {
     var flickInputMode by remember { mutableStateOf(settings.flickInputMode) }
     var guide by remember { mutableStateOf(settings.flickGuideStyle) }
     var hapticFeedback by remember { mutableStateOf(settings.hapticFeedbackEnabled) }
-    var flickPractice by remember { mutableStateOf(settings.flickPracticeCorner) }
-    var practiceShape by remember { mutableStateOf(settings.flickPracticeShape) }
+    var flickPractice by remember { mutableStateOf(settings.flickPracticeMode) }
     var guideTextColor by remember { mutableStateOf(settings.flickGuideTextColor) }
     var hardwareKana by remember { mutableStateOf(settings.hardwareKanaEnabled) }
     var jisSymbols by remember { mutableStateOf(settings.hardwareJisSymbols) }
@@ -268,49 +266,23 @@ private fun InputSettingsScreen(keyTick: Int) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("フリック練習モード", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "スワイプ(フリック)入力では、指に隠れて、下フリックの文字が見えません。" +
-                            "フリックのキーを押したとき、下フリックの文字を、斜め下に、70%の大きさの ▼ で表示します。" +
-                            "その ▼ の方向(斜め下)にフリックしても、下フリックの文字が入ります。" +
-                            "「4方向表示」のときに効きます。",
+                        "スワイプ(フリック)入力では、指に隠れて、フリックの文字が見えません。" +
+                            "オンにすると、フリックのキーの4方向(上・左・右・下)に、フリックの文字を、" +
+                            "主な文字より少し小さく表示します。",
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    listOf(
-                        FlickResolver.PracticeCorner.OFF to "表示しない",
-                        FlickResolver.PracticeCorner.LEFT_DOWN to "下フリックの文字を左下に表示",
-                        FlickResolver.PracticeCorner.RIGHT_DOWN to "下フリックの文字を右下に表示",
-                    ).forEach { (value, label) ->
-                        Row(
-                            Modifier.fillMaxWidth().clickable {
-                                flickPractice = value
-                                settings.flickPracticeCorner = value
-                            },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = flickPractice == value,
-                                onClick = { flickPractice = value; settings.flickPracticeCorner = value },
-                            )
-                            Text(label, style = MaterialTheme.typography.bodyLarge)
-                        }
-                    }
-                    Text("表示の形", style = MaterialTheme.typography.titleSmall)
-                    listOf(
-                        me.zssu.ime.keyboard.PracticeShape.TRIANGLE to "▼(70%の大きさ)",
-                        me.zssu.ime.keyboard.PracticeShape.SQUARE to "フルサイズの四角",
-                    ).forEach { (value, label) ->
-                        Row(
-                            Modifier.fillMaxWidth().clickable {
-                                practiceShape = value
-                                settings.flickPracticeShape = value
-                            },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = practiceShape == value,
-                                onClick = { practiceShape = value; settings.flickPracticeShape = value },
-                            )
-                            Text(label, style = MaterialTheme.typography.bodyLarge)
-                        }
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            flickPractice = !flickPractice
+                            settings.flickPracticeMode = flickPractice
+                        },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("フリック練習モード", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                        androidx.compose.material3.Switch(
+                            checked = flickPractice,
+                            onCheckedChange = { flickPractice = it; settings.flickPracticeMode = it },
+                        )
                     }
                 }
             }

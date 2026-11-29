@@ -8,12 +8,3 @@ enum class GuideTextColor {
         fun of(name: String?): GuideTextColor = entries.firstOrNull { it.name == name } ?: THEME
     }
 }
-
-/** How the flick practice hint is drawn: a triangle at 70% size, or a full-size square cell like the other guide cells. */
-enum class PracticeShape {
-    TRIANGLE, SQUARE;
-
-    companion object {
-        fun of(name: String?): PracticeShape = entries.firstOrNull { it.name == name } ?: TRIANGLE
-    }
-}

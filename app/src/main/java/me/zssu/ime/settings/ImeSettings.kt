@@ -9,7 +9,6 @@ import me.zssu.ime.theme.BackgroundFilter
 import me.zssu.ime.theme.ThemeWallpaper
 import androidx.core.content.edit
 import me.zssu.ime.keyboard.FlickGuideStyle
-import me.zssu.ime.keyboard.FlickResolver
 import me.zssu.ime.keyboard.KeyboardStyle
 import java.io.File
 
@@ -250,17 +249,12 @@ class ImeSettings(context: Context) {
         }
 
     /**
-     * Practice mode for the flick keyboard: while a key is held, also show the down-flick character
-     * as a ▼ in the lower-left or lower-right corner, where a finger does not hide it. Off by default.
+     * Practice mode for the flick keyboard: every flick key also shows its four flick letters around
+     * the main letter, a little smaller, so the letters a finger covers can still be read. Off by default.
      */
-    var flickPracticeCorner: FlickResolver.PracticeCorner
-        get() = FlickResolver.PracticeCorner.of(prefs.getString("flick_practice_corner", null))
-        set(value) { prefs.edit().putString("flick_practice_corner", value.name).apply(); bumpRevision() }
-
-    /** How the practice hint is drawn: a triangle at 70% (default) or a full-size square. */
-    var flickPracticeShape: me.zssu.ime.keyboard.PracticeShape
-        get() = me.zssu.ime.keyboard.PracticeShape.of(prefs.getString("flick_practice_shape", null))
-        set(value) { prefs.edit().putString("flick_practice_shape", value.name).apply(); bumpRevision() }
+    var flickPracticeMode: Boolean
+        get() = prefs.getBoolean("flick_practice_mode", false)
+        set(value) { prefs.edit().putBoolean("flick_practice_mode", value).apply(); bumpRevision() }
 
     /** Letter colour in the flick guide: theme (default), always white, or always black. */
     var flickGuideTextColor: me.zssu.ime.keyboard.GuideTextColor

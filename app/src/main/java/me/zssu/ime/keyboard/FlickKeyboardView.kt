@@ -129,14 +129,16 @@ class FlickKeyboardView @JvmOverloads constructor(
      */
     var uiScale: Float = 1f
 
-    /** Practice mode: also draw the down-flick character as a ▼ in this lower corner. */
-    var practiceCorner: FlickResolver.PracticeCorner = FlickResolver.PracticeCorner.OFF
+    /**
+     * Flick practice mode: every flick key also shows its four flick letters (up, left, right, down)
+     * around the main letter, a little smaller, so none is hidden under the finger.
+     */
+    var practiceMode: Boolean = false
         set(value) {
             field = value
             invalidate()
         }
 
-    var practiceShape: PracticeShape = PracticeShape.TRIANGLE
     var guideTextColor: GuideTextColor = GuideTextColor.THEME
 
     private fun guideLabelColor(selected: Boolean): Int = when (guideTextColor) {
@@ -419,6 +421,7 @@ class FlickKeyboardView @JvmOverloads constructor(
                 if (textWidth > maxWidth && maxWidth > 0f) labelPaint.textSize = labelSize * maxWidth / textWidth
                 drawOutput(canvas, spec.center.action, label, bounds.centerX(), bounds.centerY(), labelPaint)
             }
+            if (practiceMode && touch?.trackpad != true) drawPracticeLetters(canvas, placed, labelColor)
             val hint = spec.longPress.takeIf { look?.showLongPressHint ?: theme.showLongPressHints }
             hint?.let { output ->
                 longPressPaint.color = labelColor
@@ -544,6 +547,36 @@ class FlickKeyboardView @JvmOverloads constructor(
         drawOutput(canvas, output.action, output.label, previewRect.centerX(), previewRect.centerY(), guideLabelPaint)
     }
 
+    /** Practice letters are centred on their own spot; the long-press hint paint is right-aligned. */
+    private val practicePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+
+    private val practiceDirections =
+        listOf(FlickDirection.UP, FlickDirection.LEFT, FlickDirection.RIGHT, FlickDirection.DOWN)
+
+    /**
+     * Practice mode: the up, left, right and down letters of a flick key, drawn around the main letter at
+     * [GuideGeometry.PRACTICE_SCALE] of its size. Only letters count: delete, cursor and other action
+     * outputs (and icons) are left out, so keys such as the delete key stay clean.
+     */
+    private fun drawPracticeLetters(canvas: Canvas, placed: PlacedKey, labelColor: Int) {
+        val spec = placed.spec
+        if (!spec.hasFlicks || spec.center.action !is KeyAction.Input) return
+        val b = placed.bounds
+        val box = GuideGeometry.Box(b.left, b.top, b.right, b.bottom)
+        val baseSize = spToPx(spec.appearance?.labelSizeSp ?: theme.labelSizeSp)
+        practicePaint.typeface = labelTypeface
+        practicePaint.color = labelColor
+        practicePaint.alpha = min(Color.alpha(labelColor), 230)
+        practicePaint.textSize = min(baseSize * GuideGeometry.PRACTICE_SCALE, b.width() / 3f)
+        for (direction in practiceDirections) {
+            val output = spec.output(direction) ?: continue
+            if (output.action !is KeyAction.Input && output.action !is KeyAction.InsertSymbol) continue
+            if (output.label.isBlank() || OperationKeyIcons.resource(output.action, output.label) != null) continue
+            val c = GuideGeometry.practiceCenter(box, direction)
+            drawOutput(canvas, output.action, output.label, c.x, c.y, practicePaint)
+        }
+    }
+
     private fun drawFlickGuide(canvas: Canvas, touch: Touch, radius: Float) {
         val cells = guideCells(touch)
         if (cells.isEmpty()) return
@@ -552,11 +585,9 @@ class FlickKeyboardView @JvmOverloads constructor(
         // outer columns sit beyond its edges. Nudging the whole cross back inside the drawable area
         // keeps every option readable; without it the top row's up-flick — う, く, す … — is simply
         // invisible, which is the one guide a user most needs to see.
-        val hint = practiceHintRect(touch)
-        val shift = fitShift(if (hint == null) cells.values else cells.values + hint)
+        val shift = fitShift(cells.values)
 
         for (rect in cells.values) rect.offset(shift.x, shift.y)
-        hint?.offset(shift.x, shift.y)
 
         for ((direction, rect) in cells) {
             if (touch.key.spec.output(direction) == null) continue
@@ -575,65 +606,6 @@ class FlickKeyboardView @JvmOverloads constructor(
             drawOutput(canvas, output.action, output.label, rect.centerX(), rect.centerY(), guideLabelPaint)
         }
         guideBackgroundPaint.alpha = 255
-        if (hint != null) drawPracticeHint(canvas, touch, hint, radius)
-    }
-
-    /**
-     * Where the practice hint goes, or null when it is off or the key has no down-flick character.
-     * Only plain text outputs count: a down-flick that is an action (delete, cursor) is not a letter.
-     */
-    private fun practiceHintRect(touch: Touch): RectF? {
-        if (practiceCorner == FlickResolver.PracticeCorner.OFF) return null
-        val down = touch.key.spec.output(FlickDirection.DOWN) ?: return null
-        if (down.label.isBlank() || OperationKeyIcons.resource(down.action, down.label) != null) return null
-        val b = touch.key.bounds
-        val box = GuideGeometry.hintBox(
-            GuideGeometry.Box(b.left, b.top, b.right, b.bottom),
-            theme.keyGapDp * resources.displayMetrics.density,
-            leftSide = practiceCorner == FlickResolver.PracticeCorner.LEFT_DOWN,
-            scale = if (practiceShape == PracticeShape.SQUARE) 1f else GuideGeometry.HINT_SCALE,
-        )
-        return RectF(box.left, box.top, box.right, box.bottom)
-    }
-
-    private val hintPath = android.graphics.Path()
-
-    /**
-     * The down-flick character at 70% size inside a downward-pointing triangle (▼), in the lower
-     * corner where a finger does not cover it. The triangle says "down" without reading the letter.
-     */
-    private fun drawPracticeHint(canvas: Canvas, touch: Touch, rect: RectF, radius: Float) {
-        val down = touch.key.spec.output(FlickDirection.DOWN) ?: return
-        val selected = touch.direction == FlickDirection.DOWN
-        if (practiceShape == PracticeShape.SQUARE) {
-            // A cell the size of the neighbouring guide cells, in the diagonal slot below the key.
-            val density = resources.displayMetrics.density
-            guideBackgroundPaint.alpha = 255
-            canvas.drawRoundRect(rect, radius, radius, guideBackgroundPaint)
-            guideHitAreaPaint.alpha = if (selected) 230 else 120
-            guideHitAreaPaint.strokeWidth = (if (selected) 2f else 1f) * density
-            canvas.drawRoundRect(rect, radius, radius, guideHitAreaPaint)
-            guideLabelPaint.color = guideLabelColor(selected)
-            drawOutput(canvas, down.action, down.label, rect.centerX(), rect.centerY(), guideLabelPaint)
-            return
-        }
-        hintPath.reset()
-        hintPath.moveTo(rect.left, rect.top)
-        hintPath.lineTo(rect.right, rect.top)
-        hintPath.lineTo(rect.centerX(), rect.bottom)
-        hintPath.close()
-        guideBackgroundPaint.alpha = 255
-        canvas.drawPath(hintPath, guideBackgroundPaint)
-        guideHitAreaPaint.alpha = if (selected) 230 else 160
-        guideHitAreaPaint.strokeWidth = (if (selected) 2f else 1f) * resources.displayMetrics.density
-        guideHitAreaPaint.strokeJoin = Paint.Join.ROUND
-        canvas.drawPath(hintPath, guideHitAreaPaint)
-        val size = guideLabelPaint.textSize
-        guideLabelPaint.textSize = size * GuideGeometry.HINT_SCALE
-        guideLabelPaint.color = guideLabelColor(selected)
-        // The widest part of a ▼ is its top, so the letter sits above the triangle's middle.
-        drawOutput(canvas, down.action, down.label, rect.centerX(), rect.top + rect.height() * 0.38f, guideLabelPaint)
-        guideLabelPaint.textSize = size
     }
 
     /** Draws the selectable area around each actual character instead of abstract geometry. */
@@ -885,7 +857,6 @@ class FlickKeyboardView @JvmOverloads constructor(
             dx = touch.path.dx,
             dy = touch.path.dy,
             thresholdPx = flickThresholdPx,
-            corner = practiceCorner,
         )
 
     private fun commit(touch: Touch) {
