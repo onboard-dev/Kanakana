@@ -117,6 +117,7 @@ internal object HardwareKana {
         kanaOn: Boolean,
         composing: Boolean,
         jisSymbols: Boolean = false,
+        muhenkanHeld: Boolean = false,
     ): Command {
         // A JIS keyboard's 半角/全角 key reports KEY_GRAVE (scan 41) on many Bluetooth boards, not
         // KEY_ZENKAKUHANKAKU (85), so Android hands the IME KEYCODE_GRAVE. JIS has no backquote key,
@@ -134,6 +135,10 @@ internal object HardwareKana {
         when (keyCode) {
             KeyEvent.KEYCODE_HENKAN -> return if (composing) Command.Convert else Command.Pass
             KeyEvent.KEYCODE_SPACE -> return Command.Space
+        }
+        // 無変換 held + a number-row key types a full-width digit (the number-unit candidates follow).
+        if (muhenkanHeld) {
+            NumberUnits.digitForScan(scanCode)?.let { digit -> lookup(scanCode, false)?.let { return Command.Kana(digit, it.ascii) } }
         }
         lookup(scanCode, shift)?.let { return it }
         if (!composing) return Command.Pass

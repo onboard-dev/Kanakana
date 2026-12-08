@@ -63,6 +63,7 @@
     {
       group: "リリースノート",
       items: [
+        ["releases/v1.0.6", "1.0.6", "外部ディスプレイの候補バーと数字のバー", "docs/releases/v1.0.6.md", "release 1.0.6 外部ディスプレイ DeX 数字 時分月日 無変換 Undo"],
         ["releases/v1.0.5", "1.0.5", "フリック練習モードの作り直し", "docs/releases/v1.0.5.md", "release 1.0.5 フリック 練習 4方向 表示"],
         ["releases/v1.0.4", "1.0.4", "フローティングモードと片手モードの段階移動", "docs/releases/v1.0.4.md", "release 1.0.4 フローティング 片手 縮小 ガイド 文字色 url"],
         ["releases/v1.0.3", "1.0.3", "フリック練習モードと縮小表示", "docs/releases/v1.0.3.md", "release 1.0.3 フリック 練習 縮小 表示 校正 接続先"],

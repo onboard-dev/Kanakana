@@ -60,6 +60,9 @@ class CandidateStripView(context: Context) : HorizontalScrollView(context) {
 
     /** Long press on a tool in the strip: the shrink tool (floating mode) and the one-hand tool (back to full width). */
     var onToolLongPress: ((ToolAction) -> Unit)? = null
+
+    /** A digit button on the number page of the tool strip. */
+    var onDigit: ((String) -> Unit)? = null
     var onSnippetSelected: ((String) -> Unit)? = null
     var onSnippetSearch: (() -> Unit)? = null
     var onClipboardSearch: (() -> Unit)? = null
@@ -174,12 +177,18 @@ class CandidateStripView(context: Context) : HorizontalScrollView(context) {
         if (panel != null && available > 0 && MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
             panel.layoutParams.width = available
         }
+        // The two tool pages are exactly one strip wide each. Size them here, before measuring: the strip
+        // is often built before it has a width, and onSizeChanged does not fire again for the same size.
+        if (toolPages && available > 0 && MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+            sizeToolPages(available)
+        }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         resizeEmojiPanel(w)
+        if (toolPages) { sizeToolPages(); scrollTo(pageStart * pageWidth(), 0) }
         if (w != oldw) conversionData?.let { data ->
             onConversionPageChanged?.invoke(emptyList())
             post { if (conversionData === data) setCandidates(data.first, data.second, converting = true) }
@@ -195,6 +204,11 @@ class CandidateStripView(context: Context) : HorizontalScrollView(context) {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (toolPages && conversionNavigate == null) {
+            val handled = super.onTouchEvent(event)
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) snapToolPage()
+            return handled
+        }
         val navigate = conversionNavigate ?: return super.onTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP && kotlin.math.abs(event.x - swipeX) > dp(32)) {
             navigate(if (event.x < swipeX) 1 else -1)
@@ -505,6 +519,7 @@ class CandidateStripView(context: Context) : HorizontalScrollView(context) {
 
     /** How many tools the strip shows next to the menu button; the rest are in the tool menu. */
     private val MAX_STRIP_TOOLS = 6
+    private val DIGIT_PAGE = 1
 
     private val toolPrefs get() = context.getSharedPreferences("keyboard_toolbar", Context.MODE_PRIVATE)
     private fun toolOrder(): List<ToolAction> {
@@ -571,6 +586,7 @@ class CandidateStripView(context: Context) : HorizontalScrollView(context) {
         setContainerFillWidth(true)
         applyStripBackdrop(theme.toolbarBackgroundColor)
         scrollTo(0, 0)
+        val toolsRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         for (action in visibleTools) {
             val button = if (action == ToolAction.ONE_HAND_CYCLE) oneHandButton(expand = true) { onToolAction?.invoke(action) }
                 else iconButton(toolIcon(action), toolLabel(action), true) { onToolAction?.invoke(action) }
@@ -581,9 +597,80 @@ class CandidateStripView(context: Context) : HorizontalScrollView(context) {
                     true
                 }
             }
-            container.addView(button)
+            toolsRow.addView(button)
         }
+        container.addView(toolsRow)
+        container.addView(digitRow())
         toolbarState = next
+        toolPages = true
+        // The digits are the page the strip rests on; a swipe to the right shows the tools.
+        pageStart = DIGIT_PAGE
+        pagePositioned = false
+        sizeToolPages()
+    }
+
+    // ---- Tool strip pages: the tools, and (one swipe to the left) the digits -----------------------
+
+    /** True while the strip holds the two pages [tools | digits] side by side, each as wide as the strip. */
+    private var toolPages = false
+    private var pageStart = 0
+    private var pagePositioned = false
+
+    private fun pageWidth() = (width - paddingLeft - paddingRight).coerceAtLeast(0)
+
+    private fun digitRow(): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        val gap = dp(6)
+        setPadding(gap, dp(4), gap, dp(4))
+        for (digit in "1234567890") addView(TextView(context).apply {
+            text = digit.toString()
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setTextColor(theme.candidateTextColor)
+            // A key of its own: rounded face, a gap around it, and a darker face while pressed.
+            background = android.graphics.drawable.StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_pressed), rounded(theme.keyPressedColor, 10))
+                addState(intArrayOf(), rounded(theme.keyColor, 10))
+            }
+            contentDescription = "数字 $digit"
+            isClickable = true
+            setOnClickListener {
+                if (theme.hapticFeedback) it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onDigit?.invoke(digit.toString())
+            }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply { setMargins(gap, 0, gap, 0) })
+    }
+
+    /** Gives each page the strip's width, so the container is two strips wide and scrolls between them. */
+    private fun sizeToolPages(available: Int = pageWidth()) {
+        if (!toolPages || container.childCount != 2) return
+        val w = available
+        if (w <= 0) return
+        for (i in 0..1) {
+            val params = container.getChildAt(i).layoutParams as? LinearLayout.LayoutParams ?: continue
+            if (params.width != w) { params.width = w; container.getChildAt(i).layoutParams = params }
+        }
+        val whole = container.layoutParams
+        if (whole == null || whole.width != 2 * w) container.layoutParams = LayoutParams(2 * w, LayoutParams.MATCH_PARENT)
+        if (!pagePositioned) {
+            pagePositioned = true
+            post { if (toolPages) scrollTo(pageStart * pageWidth(), 0) }
+        }
+    }
+
+    private fun snapToolPage() {
+        val w = pageWidth()
+        if (!toolPages || w <= 0) return
+        val moved = scrollX - pageStart * w
+        val page = if (kotlin.math.abs(moved) > w / 5) (if (moved > 0) 1 else 0) else pageStart
+        smoothScrollTo(page * w, 0)
+        pageStart = page
+    }
+
+    /** No free fling in the two-page strip: it always settles on a page. */
+    override fun fling(velocityX: Int) {
+        if (!toolPages) super.fling(velocityX)
     }
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
@@ -1097,6 +1184,8 @@ class CandidateStripView(context: Context) : HorizontalScrollView(context) {
     private var toolbarState: ToolbarState? = null
 
     private fun setContainerFillWidth(fill: Boolean) {
+        toolPages = false
+        pageStart = 0
         if (!fill) {
             toolMenuShowing = false
             toolbarState = null

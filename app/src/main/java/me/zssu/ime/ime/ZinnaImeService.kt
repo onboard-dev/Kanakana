@@ -311,7 +311,7 @@ class ZinnaImeService : InputMethodService() {
             applyTheme(this@ZinnaImeService.theme)
             onDismiss = {
                 if (isComposing) {
-                    candidateView?.setCandidates(lastCandidates, lastFocusedCandidateIndex, converting = isConverting)
+                    showCandidates(lastCandidates, lastFocusedCandidateIndex, converting = isConverting)
                 }
             }
         }
@@ -545,6 +545,7 @@ class ZinnaImeService : InputMethodService() {
             segmentBar?.visibility = if (!expanded && isConverting && segmentEditing) View.VISIBLE else View.GONE
         }
         candidates.onEditCommand = ::handleEditCommand
+        candidates.onDigit = { digit -> enqueueInput { handleScreenDigit(digit) } }
         candidates.onToolLongPress = { action ->
             when (action) {
                 CandidateStripView.ToolAction.SHRINK_CYCLE -> toggleFloatingMode()
@@ -850,8 +851,7 @@ class ZinnaImeService : InputMethodService() {
             CandidateStripView.ToolAction.PROOFREAD -> startProofreading()
             CandidateStripView.ToolAction.RECONVERT -> {
                 conversionInteraction.reset()
-                cancelKarukanConversion(clearReading = true, revertMozc = false)
-                render(session.undo(), requestNeural = false)
+                enqueueInput { undoLastCommit(requestNeural = false) }
             }
             CandidateStripView.ToolAction.EDIT -> candidateView?.showEditPanel()
             CandidateStripView.ToolAction.AI_STYLE -> candidateView?.showStyleSelector()
@@ -1253,7 +1253,7 @@ class ZinnaImeService : InputMethodService() {
                 renderedPreeditCursor = 0
                 keyboardView?.isConversionAvailable = false
                 ic.commitText(corrected, 1)
-                candidateView?.clear()
+                clearCandidates()
             }
         } else {
             val before = ic.getTextBeforeCursor(MAX_STYLE_CORRECTION_LENGTH, 0) ?: return
@@ -1653,11 +1653,13 @@ class ZinnaImeService : InputMethodService() {
             zenzaiState = null
             zenzaiCandidate = null
             currentSegmentCount = 0
+            lastCommit = null
             segmentBar?.visibility = View.GONE
             keyboardView?.isConversionAvailable = false
-            candidateView?.clear()
+            clearCandidates()
         }
         enqueueInput { session.setInputActive(true) }
+        syncExternalCandidates()
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
@@ -1723,7 +1725,7 @@ class ZinnaImeService : InputMethodService() {
                 // sides of that composition alive, including candidates lost by a view rebuild.
                 keyboardView?.isConversionAvailable =
                     layout?.inputStyle?.fullWidthSpace == true
-                candidateView?.setCandidates(lastCandidates, lastFocusedCandidateIndex, converting = isConverting)
+                showCandidates(lastCandidates, lastFocusedCandidateIndex, converting = isConverting)
             }
             InputRestartRouting.Target.RESET_SESSION -> {
                 // In particular, a restart while our editor-facing state is idle must not retain
@@ -1738,7 +1740,7 @@ class ZinnaImeService : InputMethodService() {
                 keyboardView?.isConversionAvailable = false
                 lastCandidates = emptyList()
                 lastFocusedCandidateIndex = -1
-                candidateView?.clear()
+                clearCandidates()
             }
         }
         }
@@ -1779,6 +1781,7 @@ class ZinnaImeService : InputMethodService() {
         if (voicePanelActive && !voicePreparing) closeVoicePanel()
         closeHandwriting()
         super.onFinishInput()
+        externalCandidates?.setActive(false)
         inputQueue.invalidate()
         keyboardView?.cancelGestures()
         closeHeightControl()
@@ -1800,7 +1803,7 @@ class ZinnaImeService : InputMethodService() {
         renderedPreeditCursor = 0
         keyboardView?.isConversionAvailable = false
         currentInputConnection?.finishComposingText()
-        candidateView?.clear()
+        clearCandidates()
         enqueueInput { session.setInputActive(false) }
     }
 
@@ -1931,7 +1934,7 @@ class ZinnaImeService : InputMethodService() {
         cancelKarukanConversion(clearReading = true, revertMozc = false)
         session.requestReset()
         if (finishEditorSpan) currentInputConnection?.finishComposingText()
-        candidateView?.clear()
+        clearCandidates()
     }
 
     override fun onDestroy() {
@@ -1957,6 +1960,8 @@ class ZinnaImeService : InputMethodService() {
         clipboardManager?.removePrimaryClipChangedListener(clipboardListener)
         clipboardManager = null
         panelView?.releaseBitmap()
+        externalCandidates?.release()
+        externalCandidates = null
         karukanEngine.close()
         session.close()
         super.onDestroy()
@@ -2021,6 +2026,7 @@ class ZinnaImeService : InputMethodService() {
 
     /** Shows あ on the kana colour or A on the direct-input colour. */
     private fun refreshModeIndicator() {
+        externalCandidates?.setMode(hardwareKanaOn && fieldPolicy.plane == InputFieldPolicy.Plane.USER_DEFAULT)
         val view = modeIndicator ?: return
         if (!::settings.isInitialized) return
         // Passwords (and number fields) always take plain keys, whatever the mode key was set to.
@@ -2042,13 +2048,67 @@ class ZinnaImeService : InputMethodService() {
     /** Kana input vs. direct (US-style) input on the physical keyboard. 半角/全角 flips it. */
     private var hardwareKanaOn = true
     private val hardwareConsumedKeys = HashSet<Int>()
+    private var muhenkanHeld = false
+    private var muhenkanChordUsed = false
 
     /**
      * Android hides the on-screen keyboard while a physical one is attached. That would also hide
      * the candidate bar, which is the only place conversion candidates are shown.
      */
-    override fun onEvaluateInputViewShown(): Boolean =
-        if (::settings.isInitialized && settings.hardwareKanaEnabled) true else super.onEvaluateInputViewShown()
+    override fun onEvaluateInputViewShown(): Boolean {
+        if (!::settings.isInitialized || !settings.hardwareKanaEnabled) return super.onEvaluateInputViewShown()
+        // The IME window lives on the built-in display. With the phone screen off (typing on an external
+        // display such as Galaxy DeX) showing it would draw the bar on the dark phone and wake it.
+        if (builtInDisplayIsOff() && hardwareKeyboardAttached()) return false
+        return true
+    }
+
+    private var externalCandidates: ExternalCandidateWindow? = null
+
+    /** Phone screen off, physical keyboard on, an external display present: candidates go there. */
+    private fun useExternalCandidates(): Boolean =
+        ::settings.isInitialized && settings.hardwareKanaEnabled && builtInDisplayIsOff() &&
+            hardwareKeyboardAttached() && externalWindow().targetDisplay() != null
+
+    private fun externalWindow(): ExternalCandidateWindow =
+        externalCandidates ?: ExternalCandidateWindow(this).also { externalCandidates = it }
+
+    /** Sets the strip on the keyboard and mirrors the candidates to the external bar when it is in use. */
+    private fun showCandidates(candidates: List<MozcSession.Candidate>, focusedIndex: Int, converting: Boolean = false) {
+        candidateView?.setCandidates(candidates, focusedIndex, converting = converting)
+        if (useExternalCandidates()) externalWindow().apply {
+            applyExternalColors(this)
+            setCandidates(candidates.map { it.text }, focusedIndex)
+        }
+    }
+
+    private fun clearCandidates() {
+        candidateView?.clear()
+        externalCandidates?.setCandidates(emptyList(), -1)
+    }
+
+    private fun applyExternalColors(window: ExternalCandidateWindow) {
+        window.kanaColor = me.zssu.ime.settings.ModeIndicatorColors.argb(settings.modeIndicatorKanaColor)
+        window.directColor = me.zssu.ime.settings.ModeIndicatorColors.argb(settings.modeIndicatorDirectColor)
+    }
+
+    private fun syncExternalCandidates() {
+        if (useExternalCandidates()) externalWindow().apply {
+            applyExternalColors(this)
+            setMode(hardwareKanaOn && fieldPolicy.plane == InputFieldPolicy.Plane.USER_DEFAULT)
+            setActive(true)
+        } else externalCandidates?.setActive(false)
+    }
+
+    private fun builtInDisplayIsOff(): Boolean {
+        val display = getSystemService(android.hardware.display.DisplayManager::class.java)
+            ?.getDisplay(android.view.Display.DEFAULT_DISPLAY) ?: return false
+        return when (display.state) {
+            android.view.Display.STATE_OFF, android.view.Display.STATE_DOZE,
+            android.view.Display.STATE_DOZE_SUSPEND -> true
+            else -> false
+        }
+    }
 
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
         me.zssu.ime.settings.KeyboardLayoutInfo.noteKey(this, event)
@@ -2061,6 +2121,10 @@ class ZinnaImeService : InputMethodService() {
 
     override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean {
         // Swallow the release of any key whose press we took, or the editor sees an orphan ACTION_UP.
+        if (keyCode == android.view.KeyEvent.KEYCODE_MUHENKAN && muhenkanHeld) {
+            muhenkanHeld = false
+            if (!muhenkanChordUsed) setHardwareKana(false)
+        }
         if (hardwareConsumedKeys.remove(keyCode)) return true
         return super.onKeyUp(keyCode, event)
     }
@@ -2074,6 +2138,18 @@ class ZinnaImeService : InputMethodService() {
         // user's own kana / direct mode like any other field.
         if (fieldPolicy.plane != InputFieldPolicy.Plane.USER_DEFAULT) return false
 
+        // 無変換 doubles as a modifier for the number keys (full-width digits). So in kana mode its own
+        // job, switching to direct input, waits for the key release and is dropped if another key was
+        // pressed while it was held.
+        if (keyCode == android.view.KeyEvent.KEYCODE_MUHENKAN && hardwareKanaOn) {
+            if (event.repeatCount == 0) {
+                muhenkanHeld = true
+                muhenkanChordUsed = false
+            }
+            return true
+        }
+        if (muhenkanHeld) muhenkanChordUsed = true
+
         if (Log.isLoggable(TAG, Log.DEBUG)) {
             Log.d(TAG, "hw key code=$keyCode scan=${event.scanCode} shift=${event.isShiftPressed} kana=$hardwareKanaOn composing=$isComposing")
         }
@@ -2084,6 +2160,7 @@ class ZinnaImeService : InputMethodService() {
             kanaOn = hardwareKanaOn,
             composing = isComposing,
             jisSymbols = settings.hardwareJisSymbols,
+            muhenkanHeld = muhenkanHeld,
         )
         when (command) {
             HardwareKana.Command.Pass -> return false
@@ -2236,10 +2313,7 @@ class ZinnaImeService : InputMethodService() {
 
             is KeyAction.InsertSymbol -> handleSymbol(action.text)
 
-            is KeyAction.Undo -> {
-                cancelKarukanConversion(clearReading = true)
-                render(session.undo())
-            }
+            is KeyAction.Undo -> undoLastCommit()
 
             is KeyAction.Backspace -> handleBackspace()
             is KeyAction.DeleteChunk -> handleDeleteChunk(action)
@@ -2276,6 +2350,34 @@ class ZinnaImeService : InputMethodService() {
      * They are not conversion input — nobody wants "あ(" offered as a candidate — and committing
      * first means the symbol lands after the kana rather than in the middle of it.
      */
+    /**
+     * A digit from the tool strip's number page. In a Japanese field it joins the composition as a
+     * full-width digit, like Shift/無変換 + a number key on a hardware keyboard, so the 時 / 分 / 月 / 日
+     * candidates appear; elsewhere (English plane, password and number fields) it is typed as is.
+     */
+    private suspend fun handleScreenDigit(digit: String) {
+        val style = layout?.inputStyle
+        val japanese = style?.fullWidthSpace == true && fieldPolicy.plane == InputFieldPolicy.Plane.USER_DEFAULT &&
+            !fieldPolicy.incognito
+        if (!japanese || style == null) {
+            handleSymbol(digit)
+            return
+        }
+        prepareClientContext()
+        confirmCommitsWholeSentence = false
+        editAnchor = null
+        // A conversion in progress is settled first; the digit then starts or extends a composition.
+        if (isConverting) submitCurrentComposition()
+        session.setIncognitoMode(false)
+        if (session.inputStyle != style) {
+            submitCurrentComposition()
+            session.applyInputStyle(style)
+        }
+        cancelKarukanConversion()
+        val fullWidth = (digit[0] - '0' + '０'.code).toChar().toString()
+        render(session.sendText(fullWidth))
+    }
+
     private suspend fun handleSymbol(text: String) {
         if (isComposing) submitCurrentComposition()
         currentInputConnection?.commitText(text, 1)
@@ -2288,6 +2390,37 @@ class ZinnaImeService : InputMethodService() {
      * put a space and leaves the character to the client. Rendering that empty response was doing
      * nothing at all, so space appeared to work only as the second keystroke of a word.
      */
+    /** The last text this IME committed and the reading it came from, kept so Undo can bring it back. */
+    private class LastCommit(val text: String, val reading: String)
+    private var lastCommit: LastCommit? = null
+
+    /**
+     * Undo (↶ / 確定を戻す): takes back the text just committed and returns its reading to the composition,
+     * ready to convert again. Mozc's own UNDO is not relied on: it keeps no record once any other command
+     * has passed, which is nearly always the case here. Falls back to Mozc when there is nothing of ours to undo.
+     */
+    private suspend fun undoLastCommit(requestNeural: Boolean = true) {
+        val last = lastCommit
+        val ic = currentInputConnection
+        if (last != null && ic != null && !isComposing) {
+            val before = runCatching { ic.getTextBeforeCursor(last.text.length, 0)?.toString() }.getOrNull()
+            if (before == last.text) {
+                lastCommit = null
+                cancelKarukanConversion(clearReading = true, revertMozc = false)
+                prepareClientContext()
+                ic.beginBatchEdit()
+                val removed = try { ic.deleteSurroundingText(last.text.length, 0) } finally { ic.endBatchEdit() }
+                if (removed) {
+                    session.requestReset()
+                    render(session.sendText(last.reading), requestNeural = requestNeural)
+                    return
+                }
+            }
+        }
+        cancelKarukanConversion(clearReading = true, revertMozc = false)
+        render(session.undo(), requestNeural = requestNeural)
+    }
+
     private suspend fun handleSpace() {
         val wasConverting = isConverting
         conversionInteraction.convertPressed(isComposing, isConverting)
@@ -2327,7 +2460,7 @@ class ZinnaImeService : InputMethodService() {
         cancelKarukanConversion(clearReading = true, revertMozc = false)
         if (candidate.directCommit) {
             lastFocusedCandidateIndex = index
-            candidateView?.setCandidates(lastCandidates, index, converting = true)
+            showCandidates(lastCandidates, index, converting = true)
             return
         }
         val previous = lastCandidates
@@ -2574,7 +2707,7 @@ class ZinnaImeService : InputMethodService() {
             currentSegmentCount = 0
             renderedPreeditCursor = 0
             segmentBar?.visibility = View.GONE
-            candidateView?.clear()
+            clearCandidates()
         }
         val selection = runCatching { ic?.getSelectedText(0)?.toString() }.getOrNull().orEmpty()
         val beforeCursor = runCatching {
@@ -2881,6 +3014,32 @@ class ZinnaImeService : InputMethodService() {
             composing.minOf { text.getSpanStart(it) }, composing.maxOf { text.getSpanEnd(it) })
     }
 
+    /**
+     * A full-width number in the composition (typed with Shift + 無変換 + a number key) gets 時 / 分 / 月 / 日
+     * candidates in front of Mozc's own, leaving out the units the number cannot take.
+     */
+    private var numberUnitReading: String? = null
+
+    private fun withNumberUnits(state: MozcSession.State): MozcSession.State {
+        // Once converting, Mozc's preedit is the converted text; the number typed is the one remembered
+        // from the composition (a single clause only).
+        val reading = if (state.isConverting) {
+            if (state.segments.size <= 1) numberUnitReading.orEmpty() else ""
+        } else state.preedit
+        // The number plane types half-width digits; every other plane only reaches here with full-width ones.
+        val units = NumberUnits.candidates(reading, allowHalfWidth = layout?.inputStyle == me.zssu.ime.keyboard.InputStyle.TOGGLE_FLICK_NUMBER)
+        if (!state.isConverting) numberUnitReading = reading.takeIf { units.isNotEmpty() }
+        if (units.isEmpty()) return state
+        val added = units.mapIndexed { index, text ->
+            MozcSession.Candidate(-40_000 - index, text, inputReading = reading, sourceReading = reading, directCommit = true)
+        }
+        val rest = state.candidates.filter { candidate -> units.none { it == candidate.text } }
+        return state.copy(
+            candidates = added + rest,
+            focusedCandidateIndex = if (state.isConverting) 0 else state.focusedCandidateIndex.let { if (it >= 0) it + added.size else it },
+        )
+    }
+
     private fun render(state: MozcSession.State?, requestNeural: Boolean = true) {
         val ic = currentInputConnection ?: return
         if (state == null) {
@@ -2888,6 +3047,8 @@ class ZinnaImeService : InputMethodService() {
             return
         }
 
+        @Suppress("NAME_SHADOWING")
+        val state = withNumberUnits(state)
         cancelKarukanSuggestions()
         zenzai.cancel()
         zenzaiCandidate = null
@@ -2982,11 +3143,12 @@ class ZinnaImeService : InputMethodService() {
                 segmentBar?.visibility = View.GONE
                 currentSegmentCount = 0
                 renderedPreeditCursor = 0
-                candidateView?.clear()
+                clearCandidates()
                 return
             }
             if (state.committedText.isNotEmpty()) {
                 val committed = ic.commitText(state.committedText, 1)
+                if (committed) lastCommit = LastCommit(state.committedText, state.committedReading.ifBlank { state.committedText })
                 if (committed && !fieldPolicy.incognito && fieldPolicy.showCandidates) {
                     keyboardView?.showKeywordEffect(state.committedText)
                 }
@@ -3064,7 +3226,7 @@ class ZinnaImeService : InputMethodService() {
         lastCandidates = state.candidates
         lastFocusedCandidateIndex = state.focusedCandidateIndex
         if (requestNeural && canRequestLiveSuggestions(state)) requestZenzai(state)
-        else candidateView?.setCandidates(state.candidates, state.focusedCandidateIndex, converting = isConverting)
+        else showCandidates(state.candidates, state.focusedCandidateIndex, converting = isConverting)
     }
 
     private fun refreshZenzai() = enqueueInput { refreshZenzaiNow() }
@@ -3133,7 +3295,7 @@ class ZinnaImeService : InputMethodService() {
             val nativeFocused = state.candidates.getOrNull(state.focusedCandidateIndex)?.id
             lastFocusedCandidateIndex = if (specified != null || ai != null) 0
                 else nativeFocused?.let { id -> lastCandidates.indexOfFirst { it.id == id } } ?: -1
-            candidateView?.setCandidates(lastCandidates, lastFocusedCandidateIndex, converting = isConverting)
+            showCandidates(lastCandidates, lastFocusedCandidateIndex, converting = isConverting)
         }
         fun fallback() {
             zenzaiFallbackPending?.let { mainHandler.removeCallbacks(it) }
@@ -3208,7 +3370,7 @@ class ZinnaImeService : InputMethodService() {
         keyboardView?.isConversionAvailable = false
         lastCandidates = emptyList()
         lastFocusedCandidateIndex = -1
-        candidateView?.clear()
+        clearCandidates()
     }
 
     private fun canUseKarukan(aiCandidateAvailable: Boolean): Boolean = KarukanFallbackPolicy.shouldUse(
@@ -3278,7 +3440,7 @@ class ZinnaImeService : InputMethodService() {
                     cancelKarukanConversion(clearReading = true, revertMozc = false)
                     lastCandidates = candidates
                     lastFocusedCandidateIndex = focused
-                    candidateView?.setCandidates(candidates, focused, converting = isConverting)
+                    showCandidates(candidates, focused, converting = isConverting)
                 }
                 is KarukanEngine.Result.Failure -> fallbackFromKarukan(
                     result.message,
@@ -3385,7 +3547,7 @@ class ZinnaImeService : InputMethodService() {
         lastFocusedCandidateIndex =
             if (!isConverting && lastCandidates.any { it.priorityMatch == PriorityMatch.EXACT }) 0
             else focusedId?.let { id -> lastCandidates.indexOfFirst { it.id == id } } ?: -1
-        candidateView?.setCandidates(lastCandidates, lastFocusedCandidateIndex, converting = isConverting)
+        showCandidates(lastCandidates, lastFocusedCandidateIndex, converting = isConverting)
     }
 
     private fun showHeightControl() {

@@ -138,4 +138,20 @@ class HardwareKanaTest {
         assertEquals(Command.Pass, classify(KeyEvent.KEYCODE_HENKAN, composing = false))
         assertEquals(Command.Convert, classify(KeyEvent.KEYCODE_HENKAN, composing = true))
     }
+
+    @Test fun heldMuhenkanNumberKeysTypeFullWidthDigits() {
+        fun chord(scan: Int, shift: Boolean = false, held: Boolean = true, on: Boolean = true) =
+            HardwareKana.classify(KeyEvent.KEYCODE_1, scan, shift = shift, kanaOn = on, composing = false, muhenkanHeld = held)
+        assertEquals(Command.Kana("１", '1'), chord(2))   // ぬ -> １
+        assertEquals(Command.Kana("２", '2'), chord(3))   // ふ -> ２
+        assertEquals(Command.Kana("０", '0'), chord(11))  // わ -> ０
+        assertEquals(Command.Kana("３", '3'), chord(4, shift = true)) // Shift does not matter
+        // Without 無変換 held the key is the ordinary kana.
+        assertEquals("ぬ", (chord(2, held = false) as Command.Kana).text)
+        assertEquals("ぁ", (chord(4, shift = true, held = false) as Command.Kana).text) // Shift+あ -> ぁ
+        // Only the number row takes part.
+        assertEquals("た", (chord(16) as Command.Kana).text) // た unchanged
+        // With kana input off the chord does nothing special.
+        assertEquals(Command.Pass, chord(2, on = false))
+    }
 }
