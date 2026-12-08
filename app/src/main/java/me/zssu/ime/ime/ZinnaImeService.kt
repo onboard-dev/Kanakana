@@ -1178,10 +1178,25 @@ class ZinnaImeService : InputMethodService() {
             }
         }
         val intent = Intent().setClassName(module, "me.zssu.ime.voice.VoicePrepareActivity")
-            .putExtra("receiver", receiver).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+            .putExtra("receiver", plainResultReceiver(receiver)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
         runCatching { startActivity(intent) }.onFailure {
             closeVoicePanel()
             Toast.makeText(this, "音声モジュールを最新版に更新してください", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /**
+     * A ResultReceiver subclass is parceled under its own class name, which the voice module's process
+     * cannot load (ClassNotFoundException, so no result ever came back). Re-create it as the plain class.
+     */
+    private fun plainResultReceiver(receiver: android.os.ResultReceiver): android.os.ResultReceiver {
+        val parcel = android.os.Parcel.obtain()
+        return try {
+            receiver.writeToParcel(parcel, 0)
+            parcel.setDataPosition(0)
+            android.os.ResultReceiver.CREATOR.createFromParcel(parcel)
+        } finally {
+            parcel.recycle()
         }
     }
 

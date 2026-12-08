@@ -8,7 +8,7 @@ Komorebi の機能(フリック・QWERTY、Mozc 変換、Karukan、ユーザー�
 
 ## 最新版
 
-[GitHub Releases の最新版(v1.0.6)](https://github.com/onboard-dev/Kanakana/releases/latest) から APK を入手できます。debug 署名のテスト用で、アプリ ID は `jp.kanakana.ime.debug` です。
+[GitHub Releases の最新版(v1.0.7)](https://github.com/onboard-dev/Kanakana/releases/latest) から APK を入手できます。debug 署名のテスト用で、アプリ ID は `jp.kanakana.ime.debug` です。
 
 ## 動作確認した環境
 
@@ -111,7 +111,7 @@ KanaKana は Komorebi IME(rc.68-dev)をもとに、次の点を変更してい�
 | テーマ | 単色のテーマ10種を追加(プラム #DDA0DD、クリムゾン #DC143C、ミディアムバイオレットレッド #C71585、ペールゴールデンロッド #EEE8AA、ダークグリーン #006400、スチールブルー #4682B4、ネイビー #000080、ディムグレー #696969、ダークスレートグレー #2F4F4F、ブラック #000000)。設定 → きせかえ → テーマで選ぶ |
 | AI 文章校正 | 校正の接続先を、端末内(初期値)・OpenRouter(API キーとモデル名)・Ollama(アドレスとモデル名)から選べる。AI 文章校正モデル画面では、「クラウド(OpenRouter)またはローカル(Ollama)」のカード(「設定」ボタン付き)を、端末内モデルのカードと同じラジオボタンの組にした。外部を選んだときだけ文章を送信する。Ollama の http は私的ネットワークのみ。プライバシー本文(公開版・アプリ内版)も更新 |
 | 不具合修正 | 定型文が挿入できなかった問題を修正。差し込み項目 `{{名前}}` 等の正規表現で、閉じ括弧がエスケープされておらず、Android の正規表現エンジンが構文エラーにしていた(上流にも存在する不具合) |
-| 未対応 | 音声入力(別アプリ `me.zssu.ime.voice`)との連携は、パッケージ名が異なるため動作しません |
+| 音声入力 | 音声入力モジュール(`voice/`、別アプリ。debug 版のパッケージ名は `me.zssu.ime.voice.debug`)と連携できる。本体と同じ署名が必要なので、配布されている Komorebi 用の APK は使えず、この版のモジュールを入れる。音声認識の結果を受け取る `ResultReceiver` を、モジュールが復元できず、「準備しています…」のまま止まる不具合を修正。話している途中に「話し終える」が押せない不具合も修正。モジュール 0.3.1 は、小さい音をモデルに渡さない(`GatedRecorder`) |
 
 ## ビルド
 

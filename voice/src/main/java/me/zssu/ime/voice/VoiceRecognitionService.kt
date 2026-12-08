@@ -19,7 +19,6 @@ import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
 import org.vosk.android.RecognitionListener
-import org.vosk.android.SpeechService
 
 /** Signature-protected, bound only while the keyboard is visible. No audio is sent to the IME. */
 class VoiceRecognitionService : Service() {
@@ -36,7 +35,7 @@ class VoiceRecognitionService : Service() {
     private var generation = 0
     private var model: Model? = null
     private var recognizer: Recognizer? = null
-    private var speech: SpeechService? = null
+    private var speech: GatedRecorder? = null
     private var text = ""
     private val timeout = Runnable { speech?.stop() }
     private val idleTimeout = Runnable { if (client == null) stopRecordingService() }
@@ -96,8 +95,7 @@ class VoiceRecognitionService : Service() {
                 model = m
                 try {
                     val rec = Recognizer(m, 16000f); recognizer = rec
-                    val audio = SpeechService(rec, 16000f); speech = audio
-                    check(audio.startListening(object : RecognitionListener {
+                    val audio = GatedRecorder(rec, 16000, object : RecognitionListener {
                         private fun value(json: String?, key: String) = runCatching { JSONObject(json ?: "{}").optString(key).replace(" ", "") }.getOrDefault("")
                         override fun onPartialResult(h: String?) { if (ticket == generation) send(12, (text + value(h, "partial")).take(4000)) }
                         override fun onResult(h: String?) { if (ticket == generation) { text = (text + value(h, "text")).take(4000); send(12, text) } }
@@ -108,7 +106,8 @@ class VoiceRecognitionService : Service() {
                         }
                         override fun onError(e: Exception?) { if (ticket == generation) { cleanup(); stopRecordingService(); send(14, "マイクを利用できません。権限と端末の設定を確認してください") } }
                         override fun onTimeout() { if (ticket == generation) speech?.stop() }
-                    }))
+                    }, handler); speech = audio
+                    check(audio.start())
                     handler.postDelayed(timeout, 60_000)
                     send(11, "話してください")
                 } catch (e: Exception) { cleanup(); stopRecordingService(); send(14, "音声認識を開始できませんでした。マイクの権限を確認してください") }
@@ -118,7 +117,7 @@ class VoiceRecognitionService : Service() {
     private fun cleanup() {
         generation++
         handler.removeCallbacks(timeout)
-        speech?.cancel(); speech?.shutdown(); speech = null
+        speech?.cancel(); speech = null
         recognizer?.close(); recognizer = null
         model?.close(); model = null
     }

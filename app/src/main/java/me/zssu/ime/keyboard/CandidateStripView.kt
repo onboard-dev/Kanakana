@@ -681,6 +681,14 @@ class CandidateStripView(context: Context) : HorizontalScrollView(context) {
     /** Keeps dictation controls in the keyboard without transferring editor focus. */
     fun showVoicePanel(status: String, result: String, state: Int, onStop: () -> Unit,
                        onApply: () -> Unit, onRetry: () -> Unit, onClose: () -> Unit) {
+        // Partial results arrive many times a second. Rebuilding the panel each time destroys the button
+        // while a finger is on it, so the tap never lands. While the same buttons apply, only the texts change.
+        val live = voiceTextViews
+        if (voicePanelShowing && live != null && live.state == state && live.hasApply == (state == 1 && result.isNotBlank()) && live.panel.isAttachedToWindow) {
+            live.status.text = status
+            live.transcript.text = result.ifEmpty { "ここに聞き取った言葉を表示します" }
+            return
+        }
         if (!voicePanelShowing) paletteHeight(true)
         voicePanelShowing = true
         layoutParams = layoutParams.apply { height = toolPanelHeight() }
@@ -693,7 +701,8 @@ class CandidateStripView(context: Context) : HorizontalScrollView(context) {
         heading.addView(TextView(context).apply { text = "●  音声入力"; textSize = 16f; setTypeface(null, android.graphics.Typeface.BOLD); setTextColor(theme.candidateTextColor) }, LinearLayout.LayoutParams(0, dp(32), 1f))
         heading.addView(TextView(context).apply { text = "閉じる"; textSize = 15f; gravity = Gravity.CENTER; setTextColor(theme.candidateTextColor); setOnClickListener { onClose() } }, LinearLayout.LayoutParams(dp(60), dp(40)))
         panel.addView(heading)
-        panel.addView(TextView(context).apply { text = status; textSize = 14f; setTextColor(theme.candidateTextColor) })
+        val statusView = TextView(context).apply { text = status; textSize = 14f; setTextColor(theme.candidateTextColor) }
+        panel.addView(statusView)
         val transcript = TextView(context).apply {
             text = result.ifEmpty { "ここに聞き取った言葉を表示します" }; textSize = 19f
             setTextColor(theme.candidateTextColor)
@@ -711,7 +720,11 @@ class CandidateStripView(context: Context) : HorizontalScrollView(context) {
         if (state == 1 && result.isNotBlank()) controls.addView(button("入力する", onApply), LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginStart = dp(8) })
         panel.addView(controls)
         container.addView(panel, LinearLayout.LayoutParams(-1, -1))
+        voiceTextViews = VoiceTextViews(panel, statusView, transcript, state, state == 1 && result.isNotBlank())
     }
+
+    private class VoiceTextViews(val panel: View, val status: TextView, val transcript: TextView, val state: Int, val hasApply: Boolean)
+    private var voiceTextViews: VoiceTextViews? = null
 
     internal fun showHandwritingPanel(panel: View) {
         paletteHeight(true)
@@ -723,7 +736,7 @@ class CandidateStripView(context: Context) : HorizontalScrollView(context) {
         scrollTo(0, 0)
     }
 
-    fun dismissVoicePanel() { voicePanelShowing = false; showTools() }
+    fun dismissVoicePanel() { voicePanelShowing = false; voiceTextViews = null; showTools() }
     private fun showToolMenu(editing: Boolean = false) {
         paletteHeight(true)
         layoutParams = layoutParams.apply { height = toolPanelHeight() }
